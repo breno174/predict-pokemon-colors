@@ -1,0 +1,8 @@
+venv
+.vevn/*
+__pycache__/
+*.pyc
+*.pyo
+sprites
+*.log
+sprites/*
