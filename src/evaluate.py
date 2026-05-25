@@ -78,7 +78,13 @@ def evaluate(args):
         sys.exit(1)
 
     checkpoint = torch.load(ckpt_path, map_location=device)
-    model = ColorizationNet(base_ch=args.base_ch).to(device)
+    
+    # Tenta obter a configuração 'base_ch' original salva no checkpoint.
+    # Caso não exista (modelos antigos), usa o valor passado por argumento.
+    saved_args = checkpoint.get("args", {})
+    base_ch = saved_args.get("base_ch", args.base_ch)
+    
+    model = ColorizationNet(base_ch=base_ch).to(device)
     model.load_state_dict(checkpoint["model_state"])
     model.eval()
 

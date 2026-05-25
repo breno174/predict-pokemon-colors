@@ -63,7 +63,11 @@ def evaluate(args):
         sys.exit(1)
 
     checkpoint = torch.load(ckpt_path, map_location=device)
-    model = ColorizationNet(base_ch=args.base_ch).to(device)
+    
+    saved_args = checkpoint.get("args", {})
+    base_ch = saved_args.get("base_ch", args.base_ch)
+    
+    model = ColorizationNet(base_ch=base_ch).to(device)
     model.load_state_dict(checkpoint["model_state"])
     model.eval()
     print(f"  Modelo: {ckpt_path.name}  |  Época: {checkpoint.get('epoch')}  |  Loss: {checkpoint.get('loss', float('nan')):.6f}")
