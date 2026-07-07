@@ -138,9 +138,9 @@ def plot_loss_curve(train_losses: list, output_dir: Path, filename: str = "loss_
 
     epochs = range(1, len(train_losses) + 1)
     plt.figure(figsize=(8, 4))
-    plt.plot(epochs, train_losses, marker="o", markersize=3, linewidth=1.5, label="Train Loss (MSE)")
+    plt.plot(epochs, train_losses, marker="o", markersize=3, linewidth=1.5, label="Train Loss")
     plt.xlabel("Época")
-    plt.ylabel("MSE Loss")
+    plt.ylabel("Loss")
     plt.title("Curva de Loss — Colorização de Pokémons")
     plt.legend()
     plt.grid(True, alpha=0.3)

@@ -1,15 +1,15 @@
 """
-train.py  —  Versão CPU (desenvolvimento local)
+train.py -- Versao CPU (desenvolvimento local)
 ================================================
-Treina a ColorizationNet nos pokémons #152–#1015.
+Treina a ColorizationNetV2 (classificacao) nos pokemons #152-#1015.
 
 Uso:
-    python src/train.py [--epochs N] [--batch_size N] [--lr LR] [--base_ch N]
+    python src/train.py [--epochs N] [--batch_size N] [--lr LR] [--base_ch N] [--n_bins N]
 
-Saídas:
-    outputs/checkpoints/best_model.pth          — melhor modelo (menor loss)
-    outputs/checkpoints/checkpoint_epoch_N.pth  — checkpoint a cada 5 épocas
-    outputs/plots/loss_curve.png                — curva de loss
+Saidas:
+    outputs/checkpoints/best_model.pth
+    outputs/checkpoints/checkpoint_epoch_N.pth
+    outputs/plots/loss_curve.png
 """
 
 import argparse
@@ -18,29 +18,32 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
-# Importações locais
+# Importacoes locais
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dataset import PokemonDataset
-from model   import ColorizationNet
-from utils   import plot_loss_curve
+from dataset    import PokemonDataset
+from model      import ColorizationNetV2
+from color_bins import compute_class_weights, N_BINS, IGNORE_INDEX
+from color_groups import print_color_group_counts
+from utils      import plot_loss_curve
 
 # =============================================================================
-# Configuração padrão (CPU local)
+# Configuracao padrao (CPU local)
 # =============================================================================
 
-DEFAULT_EPOCHS     = 30       # Poucas épocas para validar funcionamento local
-DEFAULT_BATCH_SIZE = 8        # Pequeno para caber na RAM sem GPU
+DEFAULT_EPOCHS     = 30
+DEFAULT_BATCH_SIZE = 8
 DEFAULT_LR         = 1e-3
-DEFAULT_BASE_CH    = 32       # Arquitetura leve
-CHECKPOINT_EVERY   = 5        # Salvar checkpoint a cada N épocas
+DEFAULT_BASE_CH    = 32
+DEFAULT_N_BINS     = N_BINS   # 20
+CHECKPOINT_EVERY   = 5
 
 
 # =============================================================================
-# Função de treinamento
+# Funcao de treinamento
 # =============================================================================
 
 def train(args):
@@ -52,39 +55,63 @@ def train(args):
     CKPT_DIR.mkdir(parents=True, exist_ok=True)
     PLOT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # ── Dispositivo ──────────────────────────────────────────────────────────
+    num_bins = args.n_bins ** 2   # Q = N^2
+
+    # -- Dispositivo --
     device = torch.device("cpu")
     print(f"  Dispositivo: {device}")
 
-    # ── Dataset e DataLoader ─────────────────────────────────────────────────
+    # -- Dataset e DataLoader --
     print("  Carregando dataset de treino...")
-    train_dataset = PokemonDataset(DATA_DIR / "train", augment=True)
+    train_dataset = PokemonDataset(DATA_DIR / "train", augment=True, n_bins=args.n_bins)
+    color_group_ids = train_dataset.get_color_group_ids()
+    print_color_group_counts(color_group_ids)
+
+    sampler = None
+    shuffle = True
+    if args.balance_color_groups:
+        sampler = WeightedRandomSampler(
+            weights=train_dataset.get_color_group_sample_weights(),
+            num_samples=len(train_dataset),
+            replacement=True,
+        )
+        shuffle = False
+        print("  Balanceamento por grupos de cor: ligado")
+    else:
+        print("  Balanceamento por grupos de cor: desligado")
+
     train_loader  = DataLoader(
         train_dataset,
         batch_size=args.batch_size,
-        shuffle=True,
-        num_workers=0,   # 0 para compatibilidade com Windows (sem multiprocessing)
+        shuffle=shuffle,
+        sampler=sampler,
+        num_workers=0,
         pin_memory=False,
     )
     print(f"  Amostras de treino: {len(train_dataset)}")
-    print(f"  Batches por época:  {len(train_loader)}")
+    print(f"  Batches por epoca:  {len(train_loader)}")
+    print(f"  N_BINS={args.n_bins}, Q={num_bins}")
 
-    # ── Modelo ───────────────────────────────────────────────────────────────
-    model     = ColorizationNet(base_ch=args.base_ch).to(device)
+    # -- Modelo --
+    model     = ColorizationNetV2(base_ch=args.base_ch, num_bins=num_bins).to(device)
     total_par = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"  Parâmetros treináveis: {total_par:,}")
+    print(f"  Parametros treinaveis: {total_par:,}")
 
-    # ── Loss e Optimizer ─────────────────────────────────────────────────────
-    criterion = nn.MSELoss()
+    # -- Pesos de rebalanceamento --
+    class_weights = compute_class_weights(train_dataset, n_bins=args.n_bins).to(device)
+
+    # -- Loss e Optimizer --
+    criterion = nn.CrossEntropyLoss(weight=class_weights, ignore_index=IGNORE_INDEX)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
 
-    # ── Loop de treino ───────────────────────────────────────────────────────
+    # -- Loop de treino --
     train_losses = []
     best_loss    = float("inf")
 
-    print(f"\n{'='*55}")
-    print(f"  Iniciando treino: {args.epochs} épocas, batch={args.batch_size}, lr={args.lr}")
-    print(f"{'='*55}\n")
+    print(f"\n{'='*60}")
+    print(f"  Treino V2 (classificacao): {args.epochs} epocas, batch={args.batch_size}")
+    print(f"  lr={args.lr}, base_ch={args.base_ch}, n_bins={args.n_bins} (Q={num_bins})")
+    print(f"{'='*60}\n")
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -92,12 +119,12 @@ def train(args):
         t0 = time.time()
 
         for batch in train_loader:
-            L  = batch["L"].to(device)   # (B, 1, H, W)
-            AB = batch["AB"].to(device)  # (B, 2, H, W)
+            L       = batch["L"].to(device)         # (B, 1, H, W)
+            AB_bins = batch["AB_bins"].to(device)    # (B, H, W) LongTensor
 
             optimizer.zero_grad()
-            pred_AB = model(L)
-            loss    = criterion(pred_AB, AB)
+            logits = model(L)                        # (B, Q, H, W)
+            loss   = criterion(logits, AB_bins)
             loss.backward()
             optimizer.step()
 
@@ -107,28 +134,36 @@ def train(args):
         train_losses.append(avg_loss)
         elapsed  = time.time() - t0
 
-        print(f"  Época [{epoch:3d}/{args.epochs}]  loss: {avg_loss:.6f}  ({elapsed:.1f}s)")
+        print(f"  Epoca [{epoch:3d}/{args.epochs}]  loss: {avg_loss:.6f}  ({elapsed:.1f}s)")
 
         # Salva melhor modelo
         if avg_loss < best_loss:
             best_loss = avg_loss
             torch.save(
                 {"epoch": epoch, "model_state": model.state_dict(),
-                 "loss": best_loss, "args": vars(args)},
+                 "loss": best_loss, "model_version": "v2",
+                 "args": {"base_ch": args.base_ch, "n_bins": args.n_bins,
+                          "num_bins": num_bins, "epochs": args.epochs,
+                          "batch_size": args.batch_size, "lr": args.lr,
+                          "balance_color_groups": args.balance_color_groups}},
                 CKPT_DIR / "best_model.pth"
             )
 
-        # Checkpoint periódico
+        # Checkpoint periodico
         if epoch % CHECKPOINT_EVERY == 0:
             torch.save(
                 {"epoch": epoch, "model_state": model.state_dict(),
                  "optimizer_state": optimizer.state_dict(),
-                 "loss": avg_loss, "args": vars(args)},
+                 "loss": avg_loss, "model_version": "v2",
+                 "args": {"base_ch": args.base_ch, "n_bins": args.n_bins,
+                          "num_bins": num_bins, "epochs": args.epochs,
+                          "batch_size": args.batch_size, "lr": args.lr,
+                          "balance_color_groups": args.balance_color_groups}},
                 CKPT_DIR / f"checkpoint_epoch_{epoch:03d}.pth"
             )
             print(f"    Checkpoint salvo (epoca {epoch})")
 
-    # ── Pós-treino ───────────────────────────────────────────────────────────
+    # -- Pos-treino --
     print(f"\nTreino concluido! Melhor loss: {best_loss:.6f}")
     print(f"   Modelo salvo em: {CKPT_DIR / 'best_model.pth'}")
 
@@ -142,11 +177,16 @@ def train(args):
 # =============================================================================
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Treino CPU — Colorização de Pokémons")
-    parser.add_argument("--epochs",     type=int,   default=DEFAULT_EPOCHS,     help="Número de épocas")
-    parser.add_argument("--batch_size", type=int,   default=DEFAULT_BATCH_SIZE, help="Tamanho do batch")
-    parser.add_argument("--lr",         type=float, default=DEFAULT_LR,         help="Learning rate")
-    parser.add_argument("--base_ch",    type=int,   default=DEFAULT_BASE_CH,    help="Filtros base do encoder")
+    parser = argparse.ArgumentParser(description="Treino V2 (classificacao) - Colorizacao de Pokemons")
+    parser.add_argument("--epochs",     type=int,   default=DEFAULT_EPOCHS)
+    parser.add_argument("--batch_size", type=int,   default=DEFAULT_BATCH_SIZE)
+    parser.add_argument("--lr",         type=float, default=DEFAULT_LR)
+    parser.add_argument("--base_ch",    type=int,   default=DEFAULT_BASE_CH)
+    parser.add_argument("--n_bins",     type=int,   default=DEFAULT_N_BINS,
+                        help="Divisoes por eixo AB (Q = n_bins^2)")
+    parser.add_argument("--balance_color_groups", action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="Usa WeightedRandomSampler para balancear grupos de cor")
     return parser.parse_args()
 
 

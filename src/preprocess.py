@@ -19,6 +19,8 @@ import cv2
 import numpy as np
 from pathlib import Path
 
+from color_groups import generate_color_group_manifest
+
 # =============================================================================
 # Configuração
 # =============================================================================
@@ -36,7 +38,7 @@ TEST_IDS  = range(1, 152)      # 1 até 151 (inclusive)
 # Funções auxiliares
 # =============================================================================
 
-def load_sprite_as_rgb(sprite_path: Path) -> np.ndarray | None:
+def load_sprite_as_rgb(sprite_path: Path) -> tuple[np.ndarray, np.ndarray] | None:
     """
     Carrega um sprite PNG (RGBA, fundo transparente) e o compõe sobre
     fundo branco, retornando uma imagem BGR uint8 pronta para conversão.
@@ -56,26 +58,32 @@ def load_sprite_as_rgb(sprite_path: Path) -> np.ndarray | None:
     if image.ndim == 2:
         # Imagem em escala de cinza — converte para BGR
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-        return image
+        mask = np.ones(image.shape[:2], dtype=bool)
+        return image, mask
 
     if image.shape[2] == 3:
         # Já é BGR, sem transparência
-        return image
+        mask = np.ones(image.shape[:2], dtype=bool)
+        return image, mask
 
     if image.shape[2] == 4:
         # BGRA — compõe sobre fundo branco
         bgr   = image[:, :, :3].astype(np.float32)
         alpha = image[:, :,  3].astype(np.float32) / 255.0
+        mask = alpha > 0.0
 
         white = np.ones_like(bgr) * 255.0
         composed = alpha[..., np.newaxis] * bgr + (1.0 - alpha[..., np.newaxis]) * white
         image = composed.astype(np.uint8)
+    else:
+        mask = np.ones(image.shape[:2], dtype=bool)
 
     # Garante tamanho exato de 96x96 para evitar erros no DataLoader (torch.stack)
     if image.shape[:2] != (96, 96):
         image = cv2.resize(image, (96, 96), interpolation=cv2.INTER_AREA)
+        mask = cv2.resize(mask.astype(np.uint8), (96, 96), interpolation=cv2.INTER_NEAREST).astype(bool)
 
-    return image
+    return image, mask
 
 
 def bgr_to_lab_channels(bgr_image: np.ndarray):
@@ -105,7 +113,7 @@ def bgr_to_lab_channels(bgr_image: np.ndarray):
     return L_norm, AB_norm
 
 
-def save_channels(pokemon_id: int, L: np.ndarray, AB: np.ndarray, split: str):
+def save_channels(pokemon_id: int, L: np.ndarray, AB: np.ndarray, mask: np.ndarray, split: str):
     """
     Salva os canais L e AB em:
         data/{split}/L/{id}.npy
@@ -113,11 +121,14 @@ def save_channels(pokemon_id: int, L: np.ndarray, AB: np.ndarray, split: str):
     """
     l_dir  = DATA_DIR / split / "L"
     ab_dir = DATA_DIR / split / "AB"
+    mask_dir = DATA_DIR / split / "mask"
     l_dir.mkdir(parents=True, exist_ok=True)
     ab_dir.mkdir(parents=True, exist_ok=True)
+    mask_dir.mkdir(parents=True, exist_ok=True)
 
     np.save(l_dir  / f"{pokemon_id}.npy", L)
     np.save(ab_dir / f"{pokemon_id}.npy", AB)
+    np.save(mask_dir / f"{pokemon_id}.npy", mask.astype(np.bool_))
 
 
 # =============================================================================
@@ -128,23 +139,29 @@ def process_split(ids: range, split: str):
     """Processa todos os Pokémons de um determinado split (train/test)."""
     success = 0
     missing = []
+    processed_ids = []
 
     for pokemon_id in ids:
         sprite_path = SPRITES_DIR / f"{pokemon_id}.png"
-        bgr = load_sprite_as_rgb(sprite_path)
+        loaded = load_sprite_as_rgb(sprite_path)
 
-        if bgr is None:
+        if loaded is None:
             missing.append(pokemon_id)
             print(f"  [AVISO] Sprite não encontrado: {sprite_path.name}")
             continue
 
+        bgr, mask = loaded
         L, AB = bgr_to_lab_channels(bgr)
-        save_channels(pokemon_id, L, AB, split)
+        save_channels(pokemon_id, L, AB, mask, split)
         success += 1
+        processed_ids.append(pokemon_id)
 
     print(f"\n[{split.upper()}] Processados: {success} | Ausentes: {len(missing)}")
     if missing:
         print(f"  IDs ausentes: {missing}")
+
+    manifest_path = generate_color_group_manifest(DATA_DIR / split, processed_ids)
+    print(f"  Manifesto de grupos salvo em: {manifest_path}")
 
     return success, missing
 

@@ -1,0 +1,8 @@
+color_group,count,mean_mse,mean_psnr
+blue,1,1968.0753,15.1904
+pink,2,338.9619,22.8310
+green,4,118.1972,28.2158
+yellow,13,366.3684,23.1005
+purple,8,698.1925,20.4166
+orange_brown,36,458.3177,22.1702
+neutral,87,533.9253,21.5747
